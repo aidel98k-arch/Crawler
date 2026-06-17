@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>dotnet-CrawlWorker-b1511cf9-2301-4469-8d7f-8d1a4aab5b6d</UserSecretsId>
+  </PropertyGroup>
+
+  <!-- Lets the worker host a minimal Kestrel pipeline for GET /health while
+       remaining a Worker (background-service) project. -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="DotNetEnv" Version="3.2.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CrawlDomain\CrawlDomain.csproj" />
+  </ItemGroup>
+</Project>

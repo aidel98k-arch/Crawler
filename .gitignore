@@ -1,0 +1,16 @@
+# Secrets — never commit real credentials. Use .env.example as the template.
+.env
+
+# .NET build output
+bin/
+obj/
+*.user
+
+# Node (claude-code tooling installed at repo root)
+node_modules/
+
+# IDE / OS
+.vs/
+.idea/
+*.swp
+.DS_Store
