@@ -26,9 +26,9 @@ what is actually implemented and the decisions made along the way.
 | Phase | Description | State |
 |-------|-------------|-------|
 | **1** | Project skeleton — Vite + React + Router + TanStack Query + Tailwind, nav shell | ✅ Done |
-| 2 | TypeScript API contract (DTOs + typed API functions) | ⬜ Not started |
-| 3 | New Crawl page (`/`) | ⬜ Not started |
-| 4 | Job Details page (`/jobs/:jobId`) with live polling | ⬜ Not started |
+| **2** | TypeScript API contract (DTOs + typed API functions) | ✅ Done |
+| **3** | New Crawl page (`/`) | ✅ Done |
+| **4** | Job Details page (`/jobs/:jobId`) with live polling | ✅ Done |
 | 5 | Tree View component | ⬜ Not started |
 | 6 | History page (`/history`) | ⬜ Not started |
 | 7 | Polish & error handling | ⬜ Not started |
@@ -193,6 +193,29 @@ The API also serves Swagger UI at `http://localhost:5080/swagger` in Development
 - **CORS scoped to dev origin.** `AddCors` / `UseCors` is configured to allow `http://localhost:5173`
   (Vite's default dev port) so the frontend SPA can reach the API during local development. In production
   the origin should be tightened to the deployed domain.
+
+---
+
+## Decisions & trade-offs (Frontend Phase 4)
+
+- **`refetchInterval` as a function, not a constant.** TanStack Query v5 accepts a callback that receives
+  the query instance, so polling can self-terminate by returning `false` once the status enters a terminal
+  state (`Completed`, `Failed`, `Canceled`). This avoids a separate `enabled` toggle and means the component
+  never needs to track "did we stop polling yet" in local state. _Trade-off:_ the interval callback runs on
+  every re-render, but it's a trivial Set lookup so the cost is negligible.
+- **Cancel mutation invalidates via `queryKey`, not optimistic update.** On a successful cancel the query
+  for the job is invalidated so the server's authoritative status is fetched immediately. Optimistic update
+  (setting status to `Canceled` locally) would be faster but could mask a 409 conflict if the job finished
+  between the user clicking and the DELETE arriving. _Trade-off:_ one extra network round-trip, in exchange
+  for always showing the real server state.
+- **Indeterminate progress bar via a custom `slide` keyframe.** The browser has no native indeterminate
+  `<progress>` element that Tailwind can style uniformly across browsers, so a CSS keyframe that slides a
+  narrow bar across the track gives the same visual affordance. Defined in `tailwind.config.js` so it stays
+  in the design system rather than leaking into inline styles.
+- **Tree rendered as a placeholder in Phase 4.** `GET /api/jobs/{jobId}/tree` is only called from Phase 5
+  onward; the Completed state shows a note rather than fetching unused data. _Trade-off:_ a user finishing a
+  crawl sees "Tree view — Phase 5" until Phase 5 ships, but no unnecessary API calls or dangling query keys
+  are created.
 
 ---
 
