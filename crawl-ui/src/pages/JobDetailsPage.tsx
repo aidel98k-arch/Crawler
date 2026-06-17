@@ -1,7 +1,8 @@
 import { useParams, useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { getJob, cancelJob } from '../api/jobs'
+import { getJob, cancelJob, getJobTree } from '../api/jobs'
 import type { JobStatus } from '../api/types'
+import PageTreeView from '../components/PageTreeView'
 
 const TERMINAL = new Set<JobStatus>(['Completed', 'Failed', 'Canceled'])
 
@@ -30,6 +31,13 @@ export default function JobDetailsPage() {
       const status = query.state.data?.status
       return status && TERMINAL.has(status) ? false : 2000
     },
+  })
+
+  const { data: tree, isLoading: treeLoading, isError: treeError } = useQuery({
+    queryKey: ['jobTree', jobId],
+    queryFn: () => getJobTree(jobId!),
+    enabled: job?.status === 'Completed',
+    staleTime: Infinity,
   })
 
   const cancel = useMutation({
@@ -142,7 +150,7 @@ export default function JobDetailsPage() {
         </div>
       )}
 
-      {/* Completed state — tree (Phase 5) */}
+      {/* Completed state — tree */}
       {job.status === 'Completed' && (
         <div>
           <h2 className="text-base font-medium text-gray-700 mb-3">
@@ -151,7 +159,13 @@ export default function JobDetailsPage() {
               ({job.pagesCrawled} pages)
             </span>
           </h2>
-          <p className="text-sm text-gray-400 italic">Tree view — Phase 5</p>
+          {treeLoading && (
+            <div className="animate-pulse h-32 bg-gray-100 rounded-md" />
+          )}
+          {treeError && (
+            <p className="text-sm text-red-500">Failed to load page tree.</p>
+          )}
+          {tree?.root && <PageTreeView root={tree.root} />}
         </div>
       )}
 
