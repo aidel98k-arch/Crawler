@@ -89,9 +89,7 @@ export default function HistoryPage() {
 
       {/* Body */}
       {isLoading ? (
-        <div className="flex justify-center py-16">
-          <div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-500 border-t-transparent" />
-        </div>
+        <TableSkeleton />
       ) : isError ? (
         <p className="text-sm text-red-600">Failed to load jobs. Please try again.</p>
       ) : data?.items.length === 0 ? (
@@ -149,6 +147,33 @@ export default function HistoryPage() {
         </div>
       )}
 
+    </div>
+  )
+}
+
+function TableSkeleton() {
+  return (
+    <div className="overflow-x-auto rounded-lg border border-gray-200 animate-pulse">
+      <table className="min-w-full divide-y divide-gray-200 text-sm">
+        <thead className="bg-gray-50">
+          <tr>
+            <th className="px-4 py-3 w-1/2"><div className="h-3 bg-gray-200 rounded w-8" /></th>
+            <th className="px-4 py-3"><div className="h-3 bg-gray-200 rounded w-12" /></th>
+            <th className="px-4 py-3"><div className="h-3 bg-gray-200 rounded w-16" /></th>
+            <th className="px-4 py-3"><div className="h-3 bg-gray-200 rounded w-20" /></th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-100 bg-white">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <tr key={i}>
+              <td className="px-4 py-3"><div className="h-4 bg-gray-200 rounded w-3/4" /></td>
+              <td className="px-4 py-3"><div className="h-5 bg-gray-200 rounded-full w-20" /></td>
+              <td className="px-4 py-3"><div className="h-4 bg-gray-200 rounded w-16" /></td>
+              <td className="px-4 py-3"><div className="h-4 bg-gray-200 rounded w-16" /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   )
 }

@@ -1,12 +1,29 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, QueryCache, MutationCache } from '@tanstack/react-query'
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools'
 import { BrowserRouter } from 'react-router-dom'
+import axios from 'axios'
 import './index.css'
 import App from './App.tsx'
+import { showToast, ToastContainer } from './components/Toast'
 
-const queryClient = new QueryClient()
+function toMessage(error: unknown): string {
+  if (axios.isAxiosError(error)) {
+    return (error.response?.data as { error?: string })?.error ?? error.message
+  }
+  if (error instanceof Error) return error.message
+  return 'An unexpected error occurred'
+}
+
+const queryClient = new QueryClient({
+  queryCache: new QueryCache({
+    onError: (error) => showToast(toMessage(error)),
+  }),
+  mutationCache: new MutationCache({
+    onError: (error) => showToast(toMessage(error)),
+  }),
+})
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -14,6 +31,7 @@ createRoot(document.getElementById('root')!).render(
       <BrowserRouter>
         <App />
       </BrowserRouter>
+      <ToastContainer />
       <ReactQueryDevtools initialIsOpen={false} />
     </QueryClientProvider>
   </StrictMode>,
