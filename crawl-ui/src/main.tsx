@@ -6,7 +6,8 @@ import { BrowserRouter } from 'react-router-dom'
 import axios from 'axios'
 import './index.css'
 import App from './App.tsx'
-import { showToast, ToastContainer } from './components/Toast'
+import { ToastContainer } from './components/Toast'
+import { showToast } from './components/toastBus'
 
 function toMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {

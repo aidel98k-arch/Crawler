@@ -1,14 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-
-interface ToastItem { id: number; message: string }
-
-const listeners = new Set<(t: ToastItem) => void>()
-let nextId = 0
-
-export function showToast(message: string) {
-  const t = { id: nextId++, message }
-  listeners.forEach(fn => fn(t))
-}
+import { subscribeToast, type ToastItem } from './toastBus'
 
 export function ToastContainer() {
   const [toasts, setToasts] = useState<ToastItem[]>([])
@@ -18,10 +9,7 @@ export function ToastContainer() {
     setTimeout(() => setToasts(p => p.filter(x => x.id !== t.id)), 4000)
   }, [])
 
-  useEffect(() => {
-    listeners.add(add)
-    return () => void listeners.delete(add)
-  }, [add])
+  useEffect(() => subscribeToast(add), [add])
 
   if (!toasts.length) return null
 
