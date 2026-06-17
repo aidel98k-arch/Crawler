@@ -6,6 +6,7 @@ using CrawlDomain.Configuration;
 using CrawlDomain.Events;
 using CrawlInfrastructure;
 using FluentValidation;
+using MassTransit;
 
 // Load the repo-root .env into process environment variables BEFORE the configuration
 // system is built. TraversePath() walks up from the current working directory until it
@@ -20,18 +21,32 @@ var builder = WebApplication.CreateBuilder(args);
 // loaded above are now visible through IConfiguration. We register the strongly-typed
 // options so downstream phases (DB, RabbitMQ) resolve them via DI rather than re-reading env.
 var mssqlOptions = builder.Configuration.GetMssqlOptions();
+var rabbitOptions = builder.Configuration.GetRabbitMqOptions();
 builder.Services.AddSingleton(mssqlOptions);
-builder.Services.AddSingleton(builder.Configuration.GetRabbitMqOptions());
+builder.Services.AddSingleton(rabbitOptions);
 
 // Register the EF Core context + repositories (CrawlInfrastructure). Phase 3 endpoints
 // inject the IJobRepository/IPageRepository/IEdgeRepository this provides.
 builder.Services.AddCrawlInfrastructure(mssqlOptions.ConnectionString);
 
-// Phase 3 application services: request validation and the job-event publisher.
-// The publisher is a no-op here; Phase 5 replaces it with a MassTransit/RabbitMQ
-// implementation by swapping this single registration.
+// Request validation (Phase 3).
 builder.Services.AddScoped<IValidator<CrawlApi.Contracts.CreateJobRequest>, CreateJobRequestValidator>();
-builder.Services.AddSingleton<IJobEventPublisher, NoOpJobEventPublisher>();
+
+// Phase 5: the job-event publisher is now backed by MassTransit/RabbitMQ. The API only publishes
+// (it declares no consumers); the Worker subscribes. Swapping this one registration is the only
+// change from the Phase 3 no-op publisher — the endpoint code is untouched.
+builder.Services.AddMassTransit(x =>
+{
+    x.UsingRabbitMq((context, cfg) =>
+    {
+        cfg.Host(rabbitOptions.Host, (ushort)rabbitOptions.Port, "/", h =>
+        {
+            h.Username(rabbitOptions.User);
+            h.Password(rabbitOptions.Pass);
+        });
+    });
+});
+builder.Services.AddScoped<IJobEventPublisher, MassTransitJobEventPublisher>();
 
 // OpenAPI/Swagger for exploring the endpoints added in Phase 3.
 builder.Services.AddEndpointsApiExplorer();

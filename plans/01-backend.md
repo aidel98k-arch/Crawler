@@ -142,59 +142,78 @@ dotnet ef database update --project src/CrawlApi
 
 **Goal:** End-to-end async processing.
 
+> **Implementation note (decision):** This phase was brought forward and built together with Phase 4,
+> and uses **MassTransit** (v8, the free line) over RabbitMQ rather than a hand-built topology. The
+> goal stated for the project was a robust working system, and MassTransit provides connection/channel
+> management, serialization, retry/redelivery, and poison-message handling out of the box. The sections
+> below describe the model **as implemented**; it deliberately replaces the earlier raw-`x-death`/manual-DLX
+> design (see "Why MassTransit instead of the raw client" at the end). The Worker's crawl logic
+> (`CrawlEngine` etc.) has no broker dependency, so it remains unit-testable in isolation per Phase 4.
+
 ### Connection
 ```
 amqp://rabbituser:rabbit123@10.0.0.6:5672/
 ```
-Read from env vars; configured via `IOptions<RabbitMqOptions>`.
+Read from env vars into `RabbitMqOptions`; both services call `cfg.Host(host, port, "/", …)` in
+`AddMassTransit(...).UsingRabbitMq(...)`.
 
-### Message Schemas
+### Message Contracts (shared types in `CrawlDomain/Messages`)
 
-```json
-// job.created  (API → Worker)
-{ "jobId": "uuid", "url": "https://...", "maxDepth": 2 }
+MassTransit routes by **message type**, so the contract is the C# record itself (its namespace+name maps
+to an exchange). Both services share these types via `CrawlDomain`:
 
-// job.progress  (Worker → API, periodic)
-{ "jobId": "uuid", "pagesCrawled": 12 }
-
-// job.completed  (Worker → API)
-{ "jobId": "uuid", "completedAt": "2026-06-17T10:00:00Z" }
-
-// job.failed  (Worker → API)
-{ "jobId": "uuid", "reason": "string" }
-
-// job.canceled  (API → Worker)
-{ "jobId": "uuid" }
+```csharp
+// API → Worker
+public sealed record JobCreated(Guid JobId, string Url, int MaxDepth);
+public sealed record JobCanceled(Guid JobId);
 ```
 
-### RabbitMQ Topology
+**Job progress / completion are not separate result messages.** Because the Worker has direct database
+access (it shares `CrawlInfrastructure`), it persists status transitions and pages/edges itself, and the
+API's existing polling endpoints (`GET /api/jobs/{id}`, `…/tree`) expose progress in real time. This avoids
+a second message flow and the dual-write races it would invite. (A `JobProgress`/`JobCompleted` push flow
+could be added later for live updates without polling.)
 
-| Exchange          | Type  | Queue           | Consumer  |
-|-------------------|-------|-----------------|-----------|
-| `crawl.topic`     | topic | `crawl.jobs`    | Worker    |
-| `crawl.topic`     | topic | `crawl.results` | API       |
-| `crawl.dlx`       | fanout| `crawl.dlq`     | (manual)  |
+### Topology (managed by MassTransit)
 
-- `crawl.jobs` and `crawl.results` declared with `x-dead-letter-exchange: crawl.dlx`.
-- Message TTL / max retry tracked via `x-death` header count.
+| Receive endpoint (queue) | Consumer             | Bound to message type exchange |
+|--------------------------|----------------------|--------------------------------|
+| `crawl.jobs`             | `JobCreatedConsumer` | `JobCreated`                   |
+| `crawl.cancel`           | `JobCanceledConsumer`| `JobCanceled`                  |
+
+- MassTransit declares the exchanges, queues, and bindings on startup — no manual `queue.declare`.
+- **Dead-lettering:** when a message exhausts retries, MassTransit moves it to an auto-created
+  `<queue>_error` queue (e.g. `crawl.jobs_error`). That is the DLQ; no manual `x-dead-letter-exchange` /
+  `x-death` bookkeeping.
 
 ### Idempotency Strategy
-- Worker checks job status before starting: if already `Completed`/`Canceled` → ack and exit.
-- Page insert: `MERGE INTO pages ... WHEN NOT MATCHED THEN INSERT` on `(job_id, url)`.
+- Worker checks job status before starting: if already `Completed`/`Failed`/`Canceled` → ack and exit.
+- Page insert: `MERGE INTO pages … WHEN NOT MATCHED THEN INSERT` on `(job_id, url)`.
 - Edge insert: same `MERGE` pattern on `(job_id, parent_page_id, child_url)`.
-- Job status transitions: forward-only guard (`Pending→Running`, `Running→Completed/Failed`).
+- Because both upserts are idempotent, a redelivered `JobCreated` simply re-crawls and overwrites — safe.
 
 ### Retry Policy
-| Failure type                  | Handling                                   |
-|-------------------------------|--------------------------------------------|
-| HTTP 5xx, timeout, network    | Transient — retry up to 2× with backoff   |
-| HTTP 4xx on target page       | Non-transient — ack, skip page, log warn  |
-| Malformed HTML                | Non-transient — ack, skip page, log warn  |
-| Message `x-death` count ≥ 3  | Route to DLQ via dead-letter exchange      |
+| Failure type                          | Handling                                                            |
+|---------------------------------------|---------------------------------------------------------------------|
+| HTTP 5xx, timeout, network (one page) | Transient — `HttpPageFetcher` retries up to 2× with backoff         |
+| HTTP 4xx / non-HTML / malformed page  | Non-transient — skip that page, log warn, keep crawling             |
+| Application error consuming a job     | Caught in the consumer → job marked `Failed`; message is **acked**  |
+| Infrastructure fault (e.g. DB down)   | Propagates → MassTransit `UseMessageRetry` (2×), then `_error` queue |
 
-### DLQ Handling
-- Messages in `crawl.dlq` are logged with full payload (jobId, original routing key, death reason).
-- No automatic reprocessing; manual replay after investigation.
+Application-level failures are deliberately **not** rethrown, so a bad page or unreachable seed never
+bounces a message into retry/DLQ — that path is reserved for genuine infrastructure faults.
+
+### Cancellation
+- API `DELETE` sets status `Canceled` in the DB, then publishes `JobCanceled`.
+- `JobCanceledConsumer` cancels the in-flight crawl's `CancellationToken` via a singleton
+  `CrawlJobRegistry` (job id → linked `CancellationTokenSource`); a job not running locally is a no-op.
+- On worker shutdown mid-crawl, the consumer rethrows so the message is redelivered and the job resumes.
+
+### Why MassTransit instead of the raw client
+The original plan specified a hand-built topology (`crawl.topic`, `crawl.dlx`, `x-death` retry counting).
+MassTransit supplies equivalent (and more robust) behavior — retry, redelivery, error queues, serialization,
+consumer concurrency — for far less code, at the cost of using its type-based routing and `_error`-queue
+conventions rather than those exact names. Given the "robust working system" goal, that trade was worth it.
 
 ---
 

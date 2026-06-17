@@ -16,10 +16,10 @@ what is actually implemented and the decisions made along the way.
 |-------|-------------|-------|
 | **1** | Project skeleton — compilable solution, both services start and report healthy | ✅ Done |
 | **2** | Database schema (EF Core / MSSQL) — tables, indexes, repositories, migration applied to VM | ✅ Done |
-| 3 | Service A: Crawl API endpoints | ⬜ Not started |
-| 4 | Service B: Worker crawl logic | ⬜ Not started |
-| 5 | RabbitMQ integration | ⬜ Not started |
-| 6 | Observability & hardening | ⬜ Not started |
+| **3** | Service A: Crawl API endpoints | ✅ Done |
+| **4** | Service B: Worker crawl logic (`CrawlEngine`, fetcher, link extractor, DLR) + unit tests | ✅ Done |
+| **5** | RabbitMQ integration via MassTransit (brought forward, built with Phase 4) | ✅ Done |
+| 6 | Observability & hardening | ⬜ Partially (User-Agent, page-limit, cancellation token done) |
 
 ### Frontend (`plans/02-frontend.md`)
 
@@ -70,8 +70,8 @@ src/
   - `Configuration/RabbitMqOptions` — RabbitMQ host/port/user/pass, from `RABBITMQ_*`; `ToAmqpUri()` builds the AMQP URI.
   - `Configuration/InfrastructureConfig` — extension methods that read the flat env-var names into the options objects.
 - **CrawlApi** — minimal web host. Loads `.env`, binds the shared options into DI, and maps `GET /health`.
-- **CrawlWorker** — `WebApplication` host running a `BackgroundService` (`Worker.cs`) that logs a
-  startup line and an idle heartbeat, plus `GET /health`. The real crawl loop comes in Phase 4.
+- **CrawlWorker** — `WebApplication` host exposing `GET /health`. As of Phase 4/5 it hosts the
+  MassTransit consumers that drive the crawl (the Phase 1 idle-heartbeat `Worker.cs` was removed).
 
 ### What was added in Phase 2 (database)
 
@@ -86,6 +86,28 @@ src/
   - `DependencyInjection.AddCrawlInfrastructure(connectionString)` — registers the context + repositories;
     called by CrawlApi (and CrawlWorker in Phase 4).
   - `CrawlDbContextFactory` — design-time factory so `dotnet ef` can build the context from `.env`.
+
+### What was added in Phase 4 & 5 (worker crawl logic + messaging)
+
+- **CrawlDomain** — `Messages/` now holds the shared event contracts `JobCreated` and `JobCanceled`
+  (records mapped by MassTransit to RabbitMQ exchanges; shared so both services agree on routing).
+- **CrawlWorker** — the core crawl logic (Phase 4) and the messaging that drives it (Phase 5):
+  - `Crawling/` — broker-free, unit-testable logic:
+    - `UrlNormalizer` — lowercases scheme+host, strips fragments and trailing slashes, resolves relative links.
+    - `LinkExtractor` — pulls `<a href>` links via HtmlAgilityPack, normalized + de-duplicated.
+    - `DomainLinkRatioCalculator` — fraction of a page's links that stay within the seed domain (subdomains count).
+    - `IPageFetcher` / `HttpPageFetcher` — `HttpClient` fetch: 10 s timeout, 2 retries on transient errors, skips non-HTML.
+    - `CrawlEngine` — BFS crawl honoring `maxDepth` and `maxPages` (200), with a per-job visited set; writes through `ICrawlSink`.
+  - `Messaging/` — `JobCreatedConsumer` (idempotent: skips terminal jobs, runs the crawl, sets status),
+    `JobCanceledConsumer` (interrupts an in-flight crawl), `CrawlJobRegistry` (job → cancellation token),
+    and `DbCrawlSink` (persists each page/edge as it's crawled, so progress is visible to the polling API).
+- **CrawlApi** — `MassTransitJobEventPublisher` replaces the Phase 3 no-op `IJobEventPublisher`,
+  publishing `JobCreated` / `JobCanceled` to RabbitMQ. Only the DI registration changed; endpoints are untouched.
+- **CrawlWorker.Tests** (new) — xUnit + FluentAssertions unit tests for the crawl logic (28 tests).
+
+> The Worker persists status, pages, and edges directly to the shared database, so the UI sees progress
+> via the existing polling endpoints — there is no separate "results" message flow. See
+> [`plans/01-backend.md`](plans/01-backend.md) Phase 5 for the full messaging design and the MassTransit rationale.
 
 ### Database migrations
 
@@ -161,6 +183,58 @@ curl http://localhost:5081/health
 ```
 
 The API also serves Swagger UI at `http://localhost:5080/swagger` in Development.
+
+### Tests
+
+```bash
+dotnet test                                    # whole solution
+dotnet test tests/CrawlWorker.Tests            # crawl-logic unit tests only (no network/DB/broker)
+```
+
+### Running a crawl end-to-end
+
+With both services running and RabbitMQ reachable, submit a job and poll it:
+
+```bash
+curl -X POST http://localhost:5080/api/jobs -H "Content-Type: application/json" \
+     -d '{ "url": "http://localhost:8211/", "maxDepth": 1 }'      # -> { "jobId": "..." }
+
+curl http://localhost:5080/api/jobs/<jobId>            # status + pagesCrawled (poll until Completed)
+curl http://localhost:5080/api/jobs/<jobId>/tree       # hierarchical page tree with DLR per node
+```
+
+> **Crawling targets from a filtered network.** This environment sits behind a content filter that
+> blocks much of the public web (e.g. `example.com` won't resolve), so a crawl of an external site may
+> complete with `pagesCrawled = 0` (the seed is skipped as unreachable). To demo the full pipeline
+> reliably, [`tests/local-test-site.ps1`](tests/local-test-site.ps1) serves a small interlinked site on
+> `http://localhost:8211/` — run it, then crawl that URL.
+
+---
+
+## Decisions & trade-offs (Phase 4 & 5)
+
+- **Phase 5 (RabbitMQ) brought forward and built with Phase 4, using MassTransit.** The Worker should
+  listen to the broker — that's the real architecture — so rather than ship a throwaway DB-polling trigger
+  to make Phase 4 visible, the messaging was implemented now. MassTransit (v8, the free line) was chosen
+  over the plan's hand-built `crawl.topic`/`crawl.dlx`/`x-death` topology because the goal is a robust
+  working system: it manages connections, serialization, retry/redelivery, and poison-message handling.
+  _Trade-off:_ we use MassTransit's type-based routing and `<queue>_error` dead-letter convention instead
+  of the exact names in the original plan (which was updated to match). MassTransit **v9 was avoided** — it
+  moved to a commercial license.
+- **Worker writes to the DB directly; no "results" message flow.** The Worker shares `CrawlInfrastructure`,
+  so it persists status/pages/edges itself and the UI sees progress through the existing polling endpoints.
+  _Trade-off:_ no instant push updates, but one source of truth and no dual-write races between two services.
+- **Crawl logic is broker- and DB-free behind interfaces (`IPageFetcher`, `ICrawlSink`).** `CrawlEngine`
+  depends only on these, so the whole BFS is unit-tested in memory with a fake fetcher and a recording sink.
+  _Trade-off:_ a little extra indirection for fully isolated, fast tests (the production `DbCrawlSink` and
+  `HttpPageFetcher` are the only pieces that touch I/O).
+- **Application errors are caught, not rethrown.** A bad page or unreachable seed marks the job `Failed` and
+  acks the message; only infrastructure faults propagate into MassTransit's retry/dead-letter path. _Trade-off:_
+  a logic bug won't auto-retry, but neither will it endlessly requeue a message that can never succeed.
+- **Incremental persistence.** `DbCrawlSink` upserts each page (and its edges) as it's crawled, so
+  `pagesCrawled` climbs live during a run. _Trade-off:_ more, smaller DB round-trips versus one bulk write at
+  the end — chosen so the UI's polling shows real progress.
+- **FluentAssertions pinned to v6.** v7+ moved to a commercial license; v6 is the last free (Apache-2.0) line.
 
 ---
 
