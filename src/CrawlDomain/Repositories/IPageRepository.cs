@@ -14,4 +14,7 @@ public interface IPageRepository
 
     /// <summary>Returns all pages for a job (used to assemble the page tree).</summary>
     Task<IReadOnlyList<Page>> GetByJobAsync(Guid jobId, CancellationToken ct = default);
+
+    /// <summary>Returns how many pages have been crawled for a job (the job summary's <c>pagesCrawled</c>).</summary>
+    Task<int> CountByJobAsync(Guid jobId, CancellationToken ct = default);
 }

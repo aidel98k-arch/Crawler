@@ -1,5 +1,11 @@
+using CrawlApi.Endpoints;
+using CrawlApi.Messaging;
+using CrawlApi.Middleware;
+using CrawlApi.Validation;
 using CrawlDomain.Configuration;
+using CrawlDomain.Events;
 using CrawlInfrastructure;
+using FluentValidation;
 
 // Load the repo-root .env into process environment variables BEFORE the configuration
 // system is built. TraversePath() walks up from the current working directory until it
@@ -21,6 +27,12 @@ builder.Services.AddSingleton(builder.Configuration.GetRabbitMqOptions());
 // inject the IJobRepository/IPageRepository/IEdgeRepository this provides.
 builder.Services.AddCrawlInfrastructure(mssqlOptions.ConnectionString);
 
+// Phase 3 application services: request validation and the job-event publisher.
+// The publisher is a no-op here; Phase 5 replaces it with a MassTransit/RabbitMQ
+// implementation by swapping this single registration.
+builder.Services.AddScoped<IValidator<CrawlApi.Contracts.CreateJobRequest>, CreateJobRequestValidator>();
+builder.Services.AddSingleton<IJobEventPublisher, NoOpJobEventPublisher>();
+
 // OpenAPI/Swagger for exploring the endpoints added in Phase 3.
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
@@ -28,7 +40,19 @@ builder.Services.AddSwaggerGen();
 // Liveness endpoint required by Phase 1. Returns 200 "Healthy" when the host is up.
 builder.Services.AddHealthChecks();
 
+builder.Services.AddCors(options =>
+    options.AddDefaultPolicy(policy =>
+        policy.WithOrigins("http://localhost:5173")
+              .AllowAnyHeader()
+              .AllowAnyMethod()));
+
 var app = builder.Build();
+
+// First in the pipeline so it catches exceptions from everything downstream and
+// returns the uniform { error, detail } body.
+app.UseMiddleware<ExceptionMiddleware>();
+
+app.UseCors();
 
 if (app.Environment.IsDevelopment())
 {
@@ -40,4 +64,10 @@ if (app.Environment.IsDevelopment())
 // so it is trivially reachable by curl and, later, container/orchestrator probes.
 app.MapHealthChecks("/health");
 
+// Phase 3 — Crawl API endpoints (POST/GET/GET tree/GET list/DELETE under /api/jobs).
+app.MapJobEndpoints();
+
 app.Run();
+
+// Exposed so CrawlApi.Tests (Phase 3 of the testing plan) can drive the app via WebApplicationFactory.
+public partial class Program { }

@@ -71,6 +71,9 @@ internal sealed class PageRepository : IPageRepository
             .OrderBy(p => p.CrawledAt)
             .ToListAsync(ct);
 
+    public async Task<int> CountByJobAsync(Guid jobId, CancellationToken ct = default) =>
+        await _db.Pages.AsNoTracking().CountAsync(p => p.JobId == jobId, ct);
+
     private static void AddParam(System.Data.Common.DbCommand cmd, string name, object value)
     {
         var p = cmd.CreateParameter();
