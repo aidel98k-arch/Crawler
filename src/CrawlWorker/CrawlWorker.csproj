@@ -20,5 +20,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CrawlDomain\CrawlDomain.csproj" />
+    <ProjectReference Include="..\CrawlInfrastructure\CrawlInfrastructure.csproj" />
   </ItemGroup>
 </Project>

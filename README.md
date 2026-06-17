@@ -10,14 +10,42 @@ what is actually implemented and the decisions made along the way.
 
 ## Status
 
+### Backend (`plans/01-backend.md`)
+
 | Phase | Description | State |
 |-------|-------------|-------|
 | **1** | Project skeleton — compilable solution, both services start and report healthy | ✅ Done |
-| 2 | Database schema (EF Core / MSSQL) | ⬜ Not started |
+| **2** | Database schema (EF Core / MSSQL) — tables, indexes, repositories, migration applied to VM | ✅ Done |
 | 3 | Service A: Crawl API endpoints | ⬜ Not started |
 | 4 | Service B: Worker crawl logic | ⬜ Not started |
 | 5 | RabbitMQ integration | ⬜ Not started |
 | 6 | Observability & hardening | ⬜ Not started |
+
+### Frontend (`plans/02-frontend.md`)
+
+| Phase | Description | State |
+|-------|-------------|-------|
+| **1** | Project skeleton — Vite + React + Router + TanStack Query + Tailwind, nav shell | ✅ Done |
+| 2 | TypeScript API contract (DTOs + typed API functions) | ⬜ Not started |
+| 3 | New Crawl page (`/`) | ⬜ Not started |
+| 4 | Job Details page (`/jobs/:jobId`) with live polling | ⬜ Not started |
+| 5 | Tree View component | ⬜ Not started |
+| 6 | History page (`/history`) | ⬜ Not started |
+| 7 | Polish & error handling | ⬜ Not started |
+
+---
+
+## Frontend
+
+The UI lives in `crawl-ui/` — a Vite + React 18 + TypeScript SPA.
+
+```bash
+cd crawl-ui
+npm install
+npm run dev   # http://localhost:5173
+```
+
+Requires the backend API to be running on `http://localhost:5080`.
 
 ---
 
@@ -29,7 +57,8 @@ global.json              # pins the .NET 8 SDK (see decisions)
 .env                     # real credentials — git-ignored
 .env.example             # committed template, values blanked
 src/
-  CrawlDomain/           # shared library: config options, (later) models/DTOs/interfaces. No EF dependency.
+  CrawlDomain/           # shared library: config options, models, repository interfaces. No EF dependency.
+  CrawlInfrastructure/   # EF Core: DbContext, entity mappings, migrations, repository implementations.
   CrawlApi/              # ASP.NET Core 8 Web API. Exposes GET /health today; job endpoints in Phase 3.
   CrawlWorker/           # ASP.NET Core 8 Worker. Background crawl loop (Phase 4) + GET /health.
 ```
@@ -43,6 +72,30 @@ src/
 - **CrawlApi** — minimal web host. Loads `.env`, binds the shared options into DI, and maps `GET /health`.
 - **CrawlWorker** — `WebApplication` host running a `BackgroundService` (`Worker.cs`) that logs a
   startup line and an idle heartbeat, plus `GET /health`. The real crawl loop comes in Phase 4.
+
+### What was added in Phase 2 (database)
+
+- **CrawlDomain** — now also holds the persistence contract (still EF-free):
+  - `Models/` — `Job`, `Page`, `Edge` POCOs and the `JobStatus` enum.
+  - `Repositories/` — `IJobRepository`, `IPageRepository`, `IEdgeRepository` interfaces.
+- **CrawlInfrastructure** (new project) — all EF Core lives here so the domain stays infrastructure-agnostic:
+  - `CrawlDbContext` + `Configurations/` — Fluent-API mappings to the `jobs` / `pages` / `edges` tables
+    (snake_case columns, unique idempotency indexes, FKs).
+  - `Repositories/` — `JobRepository` (EF), `PageRepository` / `EdgeRepository` (idempotent MSSQL `MERGE` upserts).
+  - `Migrations/` — the `Initial` migration (applied to the VM `CrawlDb`).
+  - `DependencyInjection.AddCrawlInfrastructure(connectionString)` — registers the context + repositories;
+    called by CrawlApi (and CrawlWorker in Phase 4).
+  - `CrawlDbContextFactory` — design-time factory so `dotnet ef` can build the context from `.env`.
+
+### Database migrations
+
+The connection string is read from `.env` (`MSSQL_CONNECTION`) by the design-time factory, so no flags are needed:
+
+```bash
+dotnet tool install --global dotnet-ef --version 8.0.10   # one-time
+dotnet ef migrations add <Name> --project src/CrawlInfrastructure --startup-project src/CrawlInfrastructure
+dotnet ef database update      --project src/CrawlInfrastructure --startup-project src/CrawlInfrastructure
+```
 
 ---
 
@@ -137,3 +190,48 @@ The API also serves Swagger UI at `http://localhost:5080/swagger` in Development
   and the health URLs are stable.
 - **Options registered in DI now.** `MssqlOptions` / `RabbitMqOptions` are registered as singletons
   even though they're unused in Phase 1, so Phases 2 and 5 can inject them without touching startup.
+- **CORS scoped to dev origin.** `AddCors` / `UseCors` is configured to allow `http://localhost:5173`
+  (Vite's default dev port) so the frontend SPA can reach the API during local development. In production
+  the origin should be tightened to the deployed domain.
+
+---
+
+## Decisions & trade-offs (Phase 2)
+
+- **Separate `CrawlInfrastructure` project for EF Core.** The plan keeps `CrawlDomain` EF-free, but the
+  Worker (Phase 4) also needs DB access, so the `DbContext`, entity mappings, migrations, and repository
+  implementations live in a new shared project referenced by both API and Worker. `CrawlDomain` holds only
+  POCOs + interfaces. _Trade-off:_ one more project and an explicit `--project`/`--startup-project` pair for
+  migrations, in exchange for a clean dependency direction (no EF leaking into the domain).
+- **Idempotency indexes use a hashed column, not the URL directly.** The plan's `UNIQUE(job_id, url)` and
+  `UNIQUE(job_id, parent_page_id, child_url)` can't be created as-is: `NVARCHAR(2048)` = 4096 bytes, far past
+  SQL Server's ~1700-byte index key limit. So each table gets a **persisted** `SHA2_256` hash column
+  (`url_hash` / `child_url_hash`) and the unique index is on the hash. Full URLs are still stored; the
+  idempotency guarantee is preserved. The hash columns are marked `NOT NULL` so EF emits a plain unique index
+  (a *filtered* index can't reference a computed column on SQL Server).
+- **`MERGE` upserts with `HOLDLOCK`.** `PageRepository`/`EdgeRepository` upsert via `MERGE ... WITH (HOLDLOCK)`
+  matched on the natural key — the standard atomic upsert that survives concurrent workers. The page upsert
+  uses `OUTPUT inserted.page_id` to return the row id on both the insert and update branch. _Note:_ any tool
+  running this DML must have `QUOTED_IDENTIFIER ON` (the .NET SqlClient default; `sqlcmd` needs it set explicitly).
+- **All FKs are `Restrict` (no cascade).** `edges` references both `jobs` and `pages`, and `pages` references
+  `jobs` — cascading any of these would create multiple cascade paths, which SQL Server rejects. Jobs are
+  canceled (status change), not deleted, so cascade delete isn't needed.
+- **`status` stored as its string name.** `JobStatus` is mapped with `HasConversion<string>()` into
+  `NVARCHAR(20)`, keeping the `status` column human-readable in the database.
+
+---
+
+## Decisions & trade-offs (Frontend Phase 1)
+
+- **Tailwind CSS v3 over v4.** v4 is still in alpha/beta with a redesigned config format and no stable
+  PostCSS plugin. v3 is battle-tested, has complete documentation, and every community resource (tutorials,
+  component libraries, plugins) targets it. _Trade-off:_ we miss the CSS-variables-first approach and
+  slightly faster build in v4, but we avoid breaking changes and missing ecosystem support for the duration
+  of this project.
+- **`QueryClientProvider` at app root.** The `QueryClient` is created once in `main.tsx` and wraps the
+  entire tree so any page can call `useQuery` / `useMutation` without prop-drilling.
+- **`ReactQueryDevtools` unconditionally imported.** Vite tree-shakes the devtools panel in production
+  builds (`import.meta.env.PROD` → component returns null), so there's no need for a manual env guard.
+- **Axios over `fetch`.** Axios provides automatic JSON serialisation, a consistent error shape
+  (`error.response.data`), and an easy base URL abstraction (`axios.create`) — all things the backend
+  integration will depend on heavily in Phases 3–6.

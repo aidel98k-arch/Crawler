@@ -1,4 +1,5 @@
 using CrawlDomain.Configuration;
+using CrawlInfrastructure;
 
 // Load the repo-root .env into process environment variables BEFORE the configuration
 // system is built. TraversePath() walks up from the current working directory until it
@@ -12,8 +13,13 @@ var builder = WebApplication.CreateBuilder(args);
 // WebApplication.CreateBuilder already calls AddEnvironmentVariables(), so the values
 // loaded above are now visible through IConfiguration. We register the strongly-typed
 // options so downstream phases (DB, RabbitMQ) resolve them via DI rather than re-reading env.
-builder.Services.AddSingleton(builder.Configuration.GetMssqlOptions());
+var mssqlOptions = builder.Configuration.GetMssqlOptions();
+builder.Services.AddSingleton(mssqlOptions);
 builder.Services.AddSingleton(builder.Configuration.GetRabbitMqOptions());
+
+// Register the EF Core context + repositories (CrawlInfrastructure). Phase 3 endpoints
+// inject the IJobRepository/IPageRepository/IEdgeRepository this provides.
+builder.Services.AddCrawlInfrastructure(mssqlOptions.ConnectionString);
 
 // OpenAPI/Swagger for exploring the endpoints added in Phase 3.
 builder.Services.AddEndpointsApiExplorer();
