@@ -42,7 +42,10 @@ export default function JobDetailsPage() {
 
   const cancel = useMutation({
     mutationFn: () => cancelJob(jobId!),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['job', jobId] }),
+    onSuccess: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ['job', jobId] }),
+      qc.invalidateQueries({ queryKey: ['jobs'] }),
+    ]),
   })
 
   if (isLoading) return <LoadingSkeleton />

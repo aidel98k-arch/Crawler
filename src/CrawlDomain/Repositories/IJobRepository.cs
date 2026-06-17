@@ -11,8 +11,8 @@ public interface IJobRepository
     /// <summary>Returns the job by id, or <c>null</c> if it does not exist.</summary>
     Task<Job?> GetByIdAsync(Guid jobId, CancellationToken ct = default);
 
-    /// <summary>Returns one page of jobs (most recent first) plus the total count.</summary>
-    Task<(IReadOnlyList<Job> Items, int TotalCount)> ListAsync(int page, int size, CancellationToken ct = default);
+    /// <summary>Returns one page of jobs (most recent first) plus the total count. Optionally filtered by status.</summary>
+    Task<(IReadOnlyList<Job> Items, int TotalCount)> ListAsync(int page, int size, JobStatus? status = null, CancellationToken ct = default);
 
     /// <summary>
     /// Updates a job's status and the relevant timestamps/failure reason.

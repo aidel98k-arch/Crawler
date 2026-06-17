@@ -31,12 +31,15 @@ internal sealed class JobRepository : IJobRepository
     public async Task<Job?> GetByIdAsync(Guid jobId, CancellationToken ct = default) =>
         await _db.Jobs.AsNoTracking().FirstOrDefaultAsync(j => j.JobId == jobId, ct);
 
-    public async Task<(IReadOnlyList<Job> Items, int TotalCount)> ListAsync(int page, int size, CancellationToken ct = default)
+    public async Task<(IReadOnlyList<Job> Items, int TotalCount)> ListAsync(int page, int size, JobStatus? status = null, CancellationToken ct = default)
     {
         if (page < 1) page = 1;
         if (size < 1) size = 20;
 
-        var query = _db.Jobs.AsNoTracking().OrderByDescending(j => j.CreatedAt);
+        // IQueryable (not IOrderedQueryable) so the optional status filter can be reassigned.
+        IQueryable<Job> query = _db.Jobs.AsNoTracking().OrderByDescending(j => j.CreatedAt);
+        if (status is not null)
+            query = query.Where(j => j.Status == status.Value);
 
         var totalCount = await query.CountAsync(ct);
         var items = await query

@@ -90,14 +90,18 @@ public static class JobEndpoints
         return Results.Ok(new JobTreeResponse(job.JobId, root));
     }
 
-    // GET /api/jobs?page=1&size=20 — paginated history, most recent first.
+    // GET /api/jobs?page=1&size=20&status=Completed — paginated history, most recent first.
     private static async Task<IResult> ListJobs(
-        IJobRepository jobs, IPageRepository pages, int? page, int? size, CancellationToken ct)
+        IJobRepository jobs, IPageRepository pages, int? page, int? size, string? status, CancellationToken ct)
     {
         var p = page ?? 1;
         var s = size ?? 20;
 
-        var (items, totalCount) = await jobs.ListAsync(p, s, ct);
+        JobStatus? statusFilter = null;
+        if (status is not null && Enum.TryParse<JobStatus>(status, ignoreCase: true, out var parsed))
+            statusFilter = parsed;
+
+        var (items, totalCount) = await jobs.ListAsync(p, s, statusFilter, ct);
 
         var summaries = new List<JobSummaryResponse>(items.Count);
         foreach (var job in items)
