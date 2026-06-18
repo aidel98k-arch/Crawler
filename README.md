@@ -152,9 +152,53 @@ end up reading the same env vars.
 
 ---
 
-## Build & run
+## Run with Docker (one command)
 
-Prerequisites: .NET 8 SDK (pinned via `global.json`). Docker is **not** required.
+The whole stack — MSSQL, RabbitMQ, the API, the Worker, and the UI — runs from a single
+command. No .NET SDK, Node, `.env`, or external VM is needed; only Docker.
+
+```bash
+docker compose up --build
+```
+
+Then open the UI at **http://localhost:5173**.
+
+| Service  | URL                                            | Notes                              |
+|----------|------------------------------------------------|------------------------------------|
+| UI       | http://localhost:5173                          | nginx serving the built SPA        |
+| API      | http://localhost:5080 (Swagger at `/swagger`)  | health at `/health`                |
+| Worker   | http://localhost:5081/health                   | background crawl consumer          |
+| RabbitMQ | http://localhost:15672                         | management UI, `guest` / `guest`   |
+| MSSQL    | `localhost:1433`                               | `sa` / `Your_password123`          |
+
+What happens on `up`:
+
+- MSSQL and RabbitMQ start first; the API and Worker wait for them to report healthy
+  (Compose `depends_on: condition: service_healthy`).
+- The API applies EF Core migrations on startup (with a short retry loop while SQL Server
+  finishes booting), so the `CrawlDb` schema is created automatically — no manual
+  `dotnet ef database update`.
+- The DB lives in a named volume (`mssql-data`) so crawl history survives restarts.
+
+```bash
+docker compose down           # stop, keep data
+docker compose down -v        # stop and wipe the database volume
+```
+
+If port 5173 is already taken (e.g. by a local `vite dev`), pick another:
+
+```bash
+UI_PORT=8088 docker compose up --build   # UI then on http://localhost:8088
+```
+
+> The UI's API base URL is baked at build time and defaults to `http://localhost:5080`
+> (the SPA calls the API from your browser). That matches the default published port, so
+> the standard command above works out of the box.
+
+## Build & run (without Docker)
+
+Prerequisites: .NET 8 SDK (pinned via `global.json`) and a reachable MSSQL + RabbitMQ
+(see [Configuration](#configuration)).
 
 ```bash
 dotnet build CrawlSystem.sln

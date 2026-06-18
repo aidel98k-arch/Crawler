@@ -1,0 +1,104 @@
+# Full self-contained stack for the Crawler. Launch the whole thing with:
+#
+#     docker compose up --build
+#
+# Then open the UI at http://localhost:5173. No .env file or external VM is needed —
+# MSSQL and RabbitMQ run as containers here, and the API applies EF Core migrations
+# on startup, so the schema is created automatically on first boot.
+#
+# Service map (host -> container):
+#   ui        http://localhost:5173   (nginx serving the built SPA)
+#   api       http://localhost:5080   (Swagger at /swagger, health at /health)
+#   worker    http://localhost:5081   (health at /health)
+#   rabbitmq  http://localhost:15672  (management UI, guest/guest)
+#   mssql     localhost:1433          (sa / Your_password123)
+
+services:
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Your_password123"
+    ports:
+      - "1433:1433"
+    volumes:
+      - mssql-data:/var/opt/mssql
+    healthcheck:
+      # Ready when sqlcmd can authenticate. The 2022 image ships sqlcmd under /opt/mssql-tools18.
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q \"SELECT 1\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports:
+      - "5672:5672"    # AMQP
+      - "15672:15672"  # management UI
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  api:
+    build:
+      context: .
+      dockerfile: src/CrawlApi/Dockerfile
+    ports:
+      - "5080:8080"
+    environment:
+      # Point at the in-network service names, overriding anything in .env.
+      MSSQL_CONNECTION: "Server=mssql,1433;Database=CrawlDb;User Id=sa;Password=Your_password123;TrustServerCertificate=True;"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: guest
+      RABBITMQ_PASS: guest
+    depends_on:
+      mssql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: src/CrawlWorker/Dockerfile
+    ports:
+      - "5081:8080"
+    environment:
+      MSSQL_CONNECTION: "Server=mssql,1433;Database=CrawlDb;User Id=sa;Password=Your_password123;TrustServerCertificate=True;"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: guest
+      RABBITMQ_PASS: guest
+    depends_on:
+      mssql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      # Wait for the API to create the schema before the worker touches the DB.
+      api:
+        condition: service_started
+
+  ui:
+    build:
+      context: ./crawl-ui
+      dockerfile: Dockerfile
+      args:
+        # Browser-side calls hit the API on the host, not an internal hostname.
+        VITE_API_BASE_URL: http://localhost:5080
+    ports:
+      # Host port is overridable (e.g. UI_PORT=5174 docker compose up) in case 5173
+      # is already taken by a local `vite dev` server. Defaults to 5173.
+      - "${UI_PORT:-5173}:80"
+    depends_on:
+      - api
+
+volumes:
+  mssql-data:

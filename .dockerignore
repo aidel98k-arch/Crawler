@@ -1,0 +1,13 @@
+# Build context is the repo root for the backend images. Keep it lean and never
+# ship build output, secrets, or the frontend's node_modules into the .NET context.
+**/bin
+**/obj
+**/.vs
+**/.idea
+.git
+.env
+crawl-ui/node_modules
+crawl-ui/dist
+node_modules
+plans
+tests

@@ -7,6 +7,7 @@ using CrawlDomain.Events;
 using CrawlInfrastructure;
 using FluentValidation;
 using MassTransit;
+using Microsoft.EntityFrameworkCore;
 
 // Load the repo-root .env into process environment variables BEFORE the configuration
 // system is built. TraversePath() walks up from the current working directory until it
@@ -66,6 +67,35 @@ builder.Services.AddCors(options =>
               .AllowAnyMethod()));
 
 var app = builder.Build();
+
+// Apply EF Core migrations on startup so the schema exists without a manual
+// `dotnet ef database update` step — this is what makes `docker compose up` a true
+// one-command launch. SQL Server may still be accepting connections when the API
+// boots (Compose health checks help, but the listener can lag), so we retry a few
+// times before giving up. No-op in the test host, which uses its own provider.
+{
+    using var scope = app.Services.CreateScope();
+    var db = scope.ServiceProvider.GetRequiredService<CrawlInfrastructure.CrawlDbContext>();
+    var startupLogger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+
+    const int maxAttempts = 10;
+    for (var attempt = 1; ; attempt++)
+    {
+        try
+        {
+            db.Database.Migrate();
+            startupLogger.LogInformation("Database migrations applied.");
+            break;
+        }
+        catch (Exception ex) when (attempt < maxAttempts)
+        {
+            startupLogger.LogWarning(
+                "Migration attempt {Attempt}/{MaxAttempts} failed ({Message}); retrying in 3s.",
+                attempt, maxAttempts, ex.Message);
+            Thread.Sleep(TimeSpan.FromSeconds(3));
+        }
+    }
+}
 
 // First in the pipeline so it catches exceptions from everything downstream and
 // returns the uniform { error, detail } body.
