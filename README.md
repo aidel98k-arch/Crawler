@@ -307,6 +307,35 @@ The AMQP connection (`amqp://…@10.0.0.6:5672/`) is built from `RABBITMQ_*` env
 
 ---
 
+## Future work
+
+Features that fit the existing architecture and would be the natural next steps with more time:
+
+- **Live push updates over polling.** Add a `JobProgress` / `JobCompleted` message flow (or SignalR
+  from the API) so the UI updates without polling. The seam already exists — the Worker could publish
+  alongside its DB writes — it was left out to keep a single source of truth (see *Phase 4 & 5* trade-offs).
+- **Crawl politeness: `robots.txt` + rate limiting.** Honour `robots.txt`/`crawl-delay` and throttle
+  requests per host so the crawler is well-behaved against real sites. Today it fetches as fast as the BFS
+  drains, which is fine for the local test site but not for the public web.
+- **Containerisation (`docker-compose.yml` + Dockerfiles).** The original plan's `docker compose up` path
+  was skipped because Docker isn't installed here. Config already comes from env vars, so this can be added
+  without touching application code.
+- **Authentication & authorisation on the API.** Currently any caller can submit and cancel jobs. API keys
+  or JWT bearer auth plus per-user job ownership would be needed before exposing it beyond localhost.
+- **Horizontal worker scaling with concurrency control.** MassTransit already supports running multiple
+  Worker instances; adding a `ConcurrentMessageLimit` and a distributed lock per job would let the system
+  process many crawls in parallel safely.
+- **DLQ replay tooling.** Dead-lettered messages currently require manual investigation. A small admin
+  endpoint or CLI to inspect and re-publish from `*_error` queues would close the loop.
+- **Richer crawl controls.** Per-job options such as include/exclude URL patterns, a configurable
+  `User-Agent`, content-type allow-lists, and a max-runtime budget.
+- **Persistent, queryable metrics.** Export crawl counts, durations, and failure rates (e.g. OpenTelemetry
+  → Prometheus/Grafana) to complement the structured JSON logs added in Phase 6.
+- **Integration / end-to-end tests.** The crawl logic has solid unit coverage; adding tests that exercise
+  the API → RabbitMQ → Worker → DB path (Testcontainers for MSSQL + RabbitMQ) would guard the seams.
+
+---
+
 ## Decisions & trade-offs (Phase 6)
 
 - **Console JSON formatter (`AddJsonConsole`) replaces the default plain-text formatter.** Both services call `builder.Logging.ClearProviders(); builder.Logging.AddJsonConsole()` so every log line is a single JSON object with `Timestamp`, `LogLevel`, `Category`, `Message`, and `State` (scope properties). _Trade-off:_ log output is harder to read by eye in a terminal; worth it because the same binary runs in production where a log aggregator (ELK, Splunk, etc.) expects structured JSON rather than prose.
