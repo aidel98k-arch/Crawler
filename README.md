@@ -19,7 +19,7 @@ what is actually implemented and the decisions made along the way.
 | **3** | Service A: Crawl API endpoints | ✅ Done |
 | **4** | Service B: Worker crawl logic (`CrawlEngine`, fetcher, link extractor, DLR) + unit tests | ✅ Done |
 | **5** | RabbitMQ integration via MassTransit (brought forward, built with Phase 4) | ✅ Done |
-| 6 | Observability & hardening | ⬜ Partially (User-Agent, page-limit, cancellation token done) |
+| **6** | Observability & hardening — structured JSON logging, `BeginScope(jobId)`, User-Agent, page-limit, cancellation token | ✅ Done |
 
 ### Frontend (`plans/02-frontend.md`)
 
@@ -208,6 +208,110 @@ curl http://localhost:5080/api/jobs/<jobId>/tree       # hierarchical page tree 
 > complete with `pagesCrawled = 0` (the seed is skipped as unreachable). To demo the full pipeline
 > reliably, [`tests/local-test-site.ps1`](tests/local-test-site.ps1) serves a small interlinked site on
 > `http://localhost:8211/` — run it, then crawl that URL.
+
+---
+
+## Messaging reference
+
+This section documents the message-driven contract between the API and the Worker, organised per
+[`plans/04-readme.md`](plans/04-readme.md): **message schemas → idempotency → retry → dead-lettering**.
+
+> **Why this differs from the original plan.** The plan was written around a hand-built RabbitMQ
+> topology (`job.created`/`job.progress`/`job.completed`/`job.failed`/`job.canceled` routing keys, a
+> `crawl.dlx` dead-letter exchange, and manual `x-death` retry counting). The system was instead built on
+> **MassTransit v8**, which manages exchanges, queues, retry/redelivery, serialization, and error queues
+> for far less code. The schemas below are therefore documented **as implemented**; each subsection notes
+> where it replaces the plan's original design and why. See the trade-off notes under
+> *Decisions & trade-offs (Phase 4 & 5)* for the full rationale.
+
+### 1. Message schemas
+
+MassTransit routes by **message type** — a record's namespace + name maps to a RabbitMQ exchange — so the
+contract *is* the shared C# record in [`src/CrawlDomain/Messages`](src/CrawlDomain/Messages). Both services
+reference `CrawlDomain`, so they agree on routing simply by sharing the type. Renaming a record or moving
+its namespace renames the exchange, so these are kept stable and additive-only.
+
+| Message | Direction | Type | Fields |
+|---------|-----------|------|--------|
+| `JobCreated` | API → Worker | `record JobCreated(Guid JobId, string Url, int MaxDepth)` | `JobId` — job to crawl; `Url` — seed URL; `MaxDepth` — BFS depth limit |
+| `JobCanceled` | API → Worker | `record JobCanceled(Guid JobId)` | `JobId` — job to interrupt |
+
+```csharp
+// src/CrawlDomain/Messages — the on-the-wire contract, shared by both services
+public sealed record JobCreated(Guid JobId, string Url, int MaxDepth);
+public sealed record JobCanceled(Guid JobId);
+```
+
+**No `job.progress` / `job.completed` / `job.failed` messages exist** — a deliberate divergence from the
+plan's five-message design. Because the Worker shares `CrawlInfrastructure` and writes status, pages, and
+edges to the database directly, the API's polling endpoints (`GET /api/jobs/{id}`, `…/tree`) already expose
+progress and terminal state in real time. A second result-message flow would add dual-write races between
+the two services for no gain. (A push flow could still be added later for live, poll-free updates.)
+
+### 2. Idempotency strategy
+
+A redelivered message must never corrupt state or double-count work. Three layers guarantee that:
+
+- **Job-status guard (forward-only).** `JobCreatedConsumer` checks status before crawling: if the job is
+  already `Completed`, `Failed`, or `Canceled`, it acks and exits. A re-delivered `JobCreated` cannot
+  restart a finished job.
+- **Page upsert.** `PageRepository` upserts via MSSQL `MERGE ... WITH (HOLDLOCK)` matched on the natural key
+  `(job_id, url)` — duplicate delivery updates in place rather than inserting a second row.
+- **Edge upsert.** `EdgeRepository` uses the same `MERGE` pattern on `(job_id, parent_page_id, child_url)`.
+
+> Because `NVARCHAR(2048)` URLs exceed SQL Server's ~1700-byte index-key limit, the unique indexes are on a
+> persisted `SHA2_256` hash column (`url_hash` / `child_url_hash`), not the URL itself — see
+> *Decisions & trade-offs (Phase 2)*. The full URL is still stored; the idempotency guarantee is unchanged.
+
+`JobCanceled` is idempotent by nature: it only signals an in-flight cancellation token and, as a safety net,
+flips a still-active status to `Canceled`. Receiving it for a job that already finished or never ran here is
+a harmless no-op.
+
+### 3. Retry policy
+
+The system distinguishes **transient** faults (retry) from **non-transient** ones (skip / fail fast):
+
+| Failure | Classification | Handling |
+|---------|----------------|----------|
+| HTTP 5xx, network timeout, connection error (single page) | Transient | `HttpPageFetcher` retries up to **2×** with backoff |
+| HTTP 4xx, non-HTML response, malformed page | Non-transient | Skip that page, log a warning, keep crawling |
+| Application error while consuming a job (bad page, unreachable seed) | Logic | Caught in the consumer → job marked `Failed`, message **acked** |
+| Infrastructure fault (e.g. DB down) | Infrastructure | Propagates → MassTransit `UseMessageRetry` (2×), then the `_error` queue |
+
+Application-level failures are **deliberately not rethrown**: a logic failure marks the job `Failed` and acks
+the message rather than bouncing it into retry/DLQ. That path is reserved for genuine infrastructure faults —
+a message that can never succeed should not requeue forever, but a transient DB outage should.
+
+### 4. Dead-letter (DLQ) handling
+
+This replaces the plan's manual `crawl.dlx` exchange + `x-death`-count ≥ 3 trigger. MassTransit handles
+dead-lettering by convention:
+
+- When a message exhausts its retries, MassTransit moves it to an **auto-created `<queue>_error` queue**
+  (e.g. `crawl.jobs_error`, `crawl.cancel_error`) — no manual `x-dead-letter-exchange` / `x-death` setup.
+- The full failing message and exception are preserved on the error queue for inspection.
+- **No automatic replay** — a dead-lettered message requires manual investigation, consistent with the
+  plan's intent.
+
+### Topology (managed by MassTransit)
+
+| Receive endpoint (queue) | Consumer | Bound message-type exchange | Error queue |
+|--------------------------|----------|-----------------------------|-------------|
+| `crawl.jobs` | `JobCreatedConsumer` | `JobCreated` | `crawl.jobs_error` |
+| `crawl.cancel` | `JobCanceledConsumer` | `JobCanceled` | `crawl.cancel_error` |
+
+MassTransit declares the exchanges, queues, and bindings on startup — there is no manual `queue.declare`.
+The AMQP connection (`amqp://…@10.0.0.6:5672/`) is built from `RABBITMQ_*` env vars via
+`RabbitMqOptions.ToAmqpUri()`. Full design and rationale live in
+[`plans/01-backend.md`](plans/01-backend.md) Phase 5.
+
+---
+
+## Decisions & trade-offs (Phase 6)
+
+- **Console JSON formatter (`AddJsonConsole`) replaces the default plain-text formatter.** Both services call `builder.Logging.ClearProviders(); builder.Logging.AddJsonConsole()` so every log line is a single JSON object with `Timestamp`, `LogLevel`, `Category`, `Message`, and `State` (scope properties). _Trade-off:_ log output is harder to read by eye in a terminal; worth it because the same binary runs in production where a log aggregator (ELK, Splunk, etc.) expects structured JSON rather than prose.
+- **`ILogger.BeginScope("Job {JobId}", jobId)` in both consumers.** `JobCreatedConsumer` already scoped the job; `JobCanceledConsumer` now does too. Because the JSON formatter serialises the active scope as a property on every log entry, all lines emitted during a job's lifetime — including nested calls into `CrawlEngine`, `HttpPageFetcher`, and `DbCrawlSink` — automatically carry the `jobId`. _Trade-off:_ scopes add a small allocation per log call; none that matters at crawl-loop scale.
+- **Serilog skipped.** The plan marked it optional. `Microsoft.Extensions.Logging` with the built-in JSON formatter covers the structured-logging requirement without an extra dependency. Serilog would add a file sink and per-namespace level overrides, but neither is needed to ship Phase 6.
 
 ---
 
