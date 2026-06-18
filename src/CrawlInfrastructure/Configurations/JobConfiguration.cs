@@ -23,9 +23,9 @@ internal sealed class JobConfiguration : IEntityTypeConfiguration<Job>
             .HasConversion<string>()
             .IsRequired();
 
-        b.Property(j => j.CreatedAt).HasColumnName("created_at").IsRequired();
-        b.Property(j => j.StartedAt).HasColumnName("started_at");
-        b.Property(j => j.CompletedAt).HasColumnName("completed_at");
+        b.Property(j => j.CreatedAt).HasColumnName("created_at").HasConversion(UtcValueConverters.DateTime).IsRequired();
+        b.Property(j => j.StartedAt).HasColumnName("started_at").HasConversion(UtcValueConverters.NullableDateTime);
+        b.Property(j => j.CompletedAt).HasColumnName("completed_at").HasConversion(UtcValueConverters.NullableDateTime);
         b.Property(j => j.FailureReason).HasColumnName("failure_reason").HasMaxLength(1000);
     }
 }

@@ -15,7 +15,7 @@ internal sealed class PageConfiguration : IEntityTypeConfiguration<Page>
         b.Property(p => p.JobId).HasColumnName("job_id").IsRequired();
         b.Property(p => p.Url).HasColumnName("url").HasMaxLength(2048).IsRequired();
         b.Property(p => p.DomainLinkRatio).HasColumnName("domain_link_ratio").HasDefaultValue(0d).IsRequired();
-        b.Property(p => p.CrawledAt).HasColumnName("crawled_at").IsRequired();
+        b.Property(p => p.CrawledAt).HasColumnName("crawled_at").HasConversion(UtcValueConverters.DateTime).IsRequired();
 
         // A unique index on (job_id, url) is the idempotency key in the plan. But url is
         // NVARCHAR(2048) = 4096 bytes, which blows past SQL Server's ~1700-byte index key

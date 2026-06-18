@@ -14,6 +14,10 @@ DotNetEnv.Env.TraversePath().Load();
 // which run as a hosted service started by AddMassTransit. Both live in the same process.
 var builder = WebApplication.CreateBuilder(args);
 
+// Phase 6: emit structured JSON log lines so entries are parseable by log aggregators.
+builder.Logging.ClearProviders();
+builder.Logging.AddJsonConsole();
+
 var mssqlOptions = builder.Configuration.GetMssqlOptions();
 var rabbitOptions = builder.Configuration.GetRabbitMqOptions();
 builder.Services.AddSingleton(mssqlOptions);

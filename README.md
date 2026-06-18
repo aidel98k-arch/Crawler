@@ -29,9 +29,17 @@ what is actually implemented and the decisions made along the way.
 | **2** | TypeScript API contract (DTOs + typed API functions) | ✅ Done |
 | **3** | New Crawl page (`/`) | ✅ Done |
 | **4** | Job Details page (`/jobs/:jobId`) with live polling | ✅ Done |
-| 5 | Tree View component | ⬜ Not started |
-| 6 | History page (`/history`) | ⬜ Not started |
-| 7 | Polish & error handling | ⬜ Not started |
+| **5** | Tree View component | ✅ Done |
+| **6** | History page (`/history`) | ✅ Done |
+| **7** | Polish & error handling | ✅ Done |
+
+### Testing (`plans/03-testing.md`)
+
+| Phase | Description | State |
+|-------|-------------|-------|
+| **1** | Backend unit tests — crawl logic (`CrawlWorker.Tests`, 28 tests) | ✅ Done |
+| **5** | Frontend component tests — Vitest + RTL (`crawl-ui`, 13 tests) | ✅ Done |
+| 2–4 | Repository / API / messaging integration tests (need live VM DB + broker) | ⬜ Deferred |
 
 ---
 

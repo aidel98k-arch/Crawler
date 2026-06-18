@@ -30,9 +30,10 @@ public sealed class JobCanceledConsumer : IConsumer<JobCanceled>
     {
         var jobId = context.Message.JobId;
 
+        using var scope = _logger.BeginScope("Job {JobId}", jobId);
         var signaled = _registry.Cancel(jobId);
-        _logger.LogInformation("job.canceled received for {JobId}; in-flight crawl {State}.",
-            jobId, signaled ? "signaled to stop" : "not running here");
+        _logger.LogInformation("job.canceled received; in-flight crawl {State}.",
+            signaled ? "signaled to stop" : "not running here");
 
         // Safety net: if the job is still non-terminal, mark it Canceled. Normally the API has already
         // done this, but consuming the message standalone keeps the database consistent regardless.

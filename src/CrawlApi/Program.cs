@@ -17,6 +17,10 @@ DotNetEnv.Env.TraversePath().Load();
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Phase 6: emit structured JSON log lines so entries are parseable by log aggregators.
+builder.Logging.ClearProviders();
+builder.Logging.AddJsonConsole();
+
 // WebApplication.CreateBuilder already calls AddEnvironmentVariables(), so the values
 // loaded above are now visible through IConfiguration. We register the strongly-typed
 // options so downstream phases (DB, RabbitMQ) resolve them via DI rather than re-reading env.
